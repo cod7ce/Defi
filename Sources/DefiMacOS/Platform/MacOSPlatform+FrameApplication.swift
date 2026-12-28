@@ -361,6 +361,9 @@ extension MacOSPlatform {
       for windowID in clearedCorrections { storage.pendingFrameCorrections[windowID] = nil }
     }
     frameCoordinator.updateParkingTargets(parkingTargets)
+    enqueuePresentation { _ in
+      if updateVisibility { ParkingCoverManager.shared.willHide(effectiveHiddenWindowIDs) } else { ParkingCoverManager.shared.update() }
+    }
     frameCoordinator.updateInitialSettlementTargets(
       initialSettlementTargets,
       deadlines: settlementDeadlines,
