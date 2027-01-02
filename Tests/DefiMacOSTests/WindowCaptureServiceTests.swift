@@ -210,6 +210,20 @@ struct WindowCaptureServiceTests {
     }
     #expect(shot.mode == .windowServer)
     #expect(shot.backdropRequired == false)
+    let picture = try #require(windowPicture(shot))
+    #expect(picture.hasTranslucentInterior)
+  }
+
+  @Test func blurredWallpaperIsCachedAndInvalidatedOnBackgroundChange() throws {
+    let store = WindowCaptureStore()
+    let displayID: CGDirectDisplayID = 99
+    let first = try makeImage(red: 0.2, green: 0.4, blue: 0.8)
+    store.setBackground(first, for: displayID)
+    let blurred = try #require(store.blurredBackground(displayID))
+    #expect(blurred.width > 0 && blurred.height > 0)
+    #expect(blurred.width <= first.width)
+    store.retainBackgrounds([])
+    #expect(store.blurredBackground(displayID) == nil)
   }
 }
 

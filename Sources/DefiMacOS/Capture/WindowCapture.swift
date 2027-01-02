@@ -1,6 +1,7 @@
 import Accelerate
 import AppKit
 import Compression
+import CoreImage
 import CoreMedia
 import CoreVideo
 import DefiModel
@@ -28,7 +29,10 @@ package struct WindowPicture: @unchecked Sendable {
   package var edge: CGColor? { edgeColor.value }
   private var edgeColor: WindowPictureEdge
   /// Whether the picture's interior is opaque: transparent overlays carry no synthetic shadow.
-  package var hasOpaqueInterior: Bool { interiorOpacity.value }
+  package var hasOpaqueInterior: Bool { interiorOpacity.opaque }
+  /// Whether any sampled interior pixel carries alpha transparency (translucent/glass windows
+  /// that need a blurred wallpaper backdrop while gliding on the 120fps overlay).
+  package var hasTranslucentInterior: Bool { interiorOpacity.translucent }
   private var interiorOpacity: WindowPictureOpacity
   /// The picture includes the compositor backdrop behind a translucent window, so its
   /// square corners must be clipped to the window's corner radius.
@@ -133,20 +137,26 @@ final class WindowPictureEdge: @unchecked Sendable {
   }
 }
 
-/// Whether a picture's interior is opaque, read on first use and shared by stand-ins of the same pixels.
+/// Whether a picture's interior is opaque or translucent, read once and shared by stand-ins.
 final class WindowPictureOpacity: @unchecked Sendable {
   private let lock = NSLock()
   private var image: CGImage?
-  private var opaque = true
+  private var sampled: (opaque: Bool, translucent: Bool) = (true, false)
 
   init(_ image: CGImage?) { self.image = image }
 
   var isRead: Bool { lock.withLock { image == nil } }
 
-  var value: Bool {
+  var opaque: Bool { sample().opaque }
+  var translucent: Bool { sample().translucent }
+
+  private func sample() -> (opaque: Bool, translucent: Bool) {
     lock.withLock {
-      if let image { opaque = ribbonProxyImageHasOpaqueInterior(image); self.image = nil }
-      return opaque
+      if let image {
+        sampled = ribbonProxyImageInteriorOpacity(image)
+        self.image = nil
+      }
+      return sampled
     }
   }
 }
@@ -192,6 +202,31 @@ package struct WindowPixels: @unchecked Sendable {
     if let colorSpace { CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, colorSpace, .shouldPropagate) }
     return buffer
   }
+}
+
+/// No colour management: used only for quarter-resolution wallpaper blur (never per-window captures).
+private let wallpaperBlurContext = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(),
+  .cacheIntermediates: false])
+
+/// Produces a quarter-resolution Gaussian-blurred copy of the desktop wallpaper so translucent
+/// and glass windows glide with real frosted-glass depth at 120 fps.
+package func ribbonProxyBlurWallpaper(_ image: CGImage) -> CGImage? {
+  guard image.width >= 4, image.height >= 4 else { return nil }
+  let scale: CGFloat = 0.25
+  let targetSize = CGSize(
+    width: max((CGFloat(image.width) * scale).rounded(), 1),
+    height: max((CGFloat(image.height) * scale).rounded(), 1)
+  )
+  let ciImage = CIImage(cgImage: image)
+    .transformed(by: CGAffineTransform(
+      scaleX: targetSize.width / CGFloat(image.width),
+      y: targetSize.height / CGFloat(image.height)
+    ))
+  let blurred = ciImage
+    .clampedToExtent()
+    .applyingGaussianBlur(sigma: 10.0)
+    .cropped(to: CGRect(origin: .zero, size: targetSize))
+  return wallpaperBlurContext.createCGImage(blurred, from: CGRect(origin: .zero, size: targetSize))
 }
 
 /// The capture's pixels in a BGRA surface of our own. Not through Core Image: it keeps a full-size surface for each
@@ -330,8 +365,14 @@ private func ribbonProxyMeanColor(_ image: CGImage) -> SIMD4<Double>? {
 
 /// Transparent pictures must not receive the filled card shadow.
 func ribbonProxyImageHasOpaqueInterior(_ image: CGImage) -> Bool {
+  ribbonProxyImageInteriorOpacity(image).opaque
+}
+
+/// Samples a 3x3 interior grid once to classify both overall opacity (`>= 128`) and
+/// glass/translucent alpha (`< 250`) without decoding a full 5K capture.
+func ribbonProxyImageInteriorOpacity(_ image: CGImage) -> (opaque: Bool, translucent: Bool) {
   switch image.alphaInfo {
-  case .none, .noneSkipFirst, .noneSkipLast: return true
+  case .none, .noneSkipFirst, .noneSkipLast: return (true, false)
   default: break
   }
   // Nine single-pixel interior crops: avoids decoding and mapping a whole 5K capture.
@@ -342,17 +383,20 @@ func ribbonProxyImageHasOpaqueInterior(_ image: CGImage) -> Bool {
   guard image.width > 0, image.height > 0,
     let context = CGContext(data: pixels, width: grid * grid, height: 1, bitsPerComponent: 8,
       bytesPerRow: count, space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return true }
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (true, false) }
   context.interpolationQuality = .none
   for row in 0..<grid {
     for column in 0..<grid {
       let point = CGRect(x: (2 * column + 1) * image.width / (2 * grid),
         y: (2 * row + 1) * image.height / (2 * grid), width: 1, height: 1)
-      guard let sample = image.cropping(to: point) else { return true }
+      guard let sample = image.cropping(to: point) else { return (true, false) }
       context.draw(sample, in: CGRect(x: row * grid + column, y: 0, width: 1, height: 1))
     }
   }
-  return stride(from: 3, to: count, by: 4).allSatisfy { pixels[$0] >= 128 }
+  let alphas = stride(from: 3, to: count, by: 4).map { pixels[$0] }
+  let opaque = alphas.allSatisfy { $0 >= 128 }
+  let translucent = alphas.contains { $0 < 250 }
+  return (opaque, translucent)
 }
 
 /// Samples a uniform grid of single pixels, avoiding the rounded corners of a capture.
@@ -410,10 +454,10 @@ func ribbonProxyImageNeedsBackdrop(_ direct: CGImage, _ composite: CGImage) -> B
       + abs(Int(directPixels[offset + 1]) - Int(compositePixels[offset + 1]))
       + abs(Int(directPixels[offset + 2]) - Int(compositePixels[offset + 2]))
     total += difference
-    if difference >= 45 { changed += 1 }
+    if difference >= 24 { changed += 1 }
   }
   let cells = directPixels.count / 4
-  return changed >= max(2, cells / 4) && total >= cells * 12
+  return changed >= 3 && total >= cells * 5
 }
 
 /// A single-window capture as a picture, or nil when it does not match the window.
@@ -516,6 +560,7 @@ final package class WindowCaptureStore: @unchecked Sendable {
   /// Serial: each reduction allocates a full-size surface; restorations of a batch run in parallel.
   private let pixelQueue = DispatchQueue(label: "com.qeude.defi.capture-pixels", qos: .userInitiated)
   private var backgrounds: [CGDirectDisplayID: CGImage] = [:]
+  private var blurredBackgrounds: [CGDirectDisplayID: CGImage] = [:]
   private var icons: [Int32: CGImage] = [:]
   private var limit: Int
   private var fullLimit: Int
@@ -641,14 +686,41 @@ final package class WindowCaptureStore: @unchecked Sendable {
     }
   }
   package func background(_ id: CGDirectDisplayID) -> CGImage? { locked { backgrounds[id] } }
-  package func setBackground(_ image: CGImage, for id: CGDirectDisplayID) { locked { backgrounds[id] = image } }
-  package func retainBackgrounds(_ ids: Set<CGDirectDisplayID>) { locked { backgrounds = backgrounds.filter { ids.contains($0.key) } } }
+  package func blurredBackground(_ id: CGDirectDisplayID) -> CGImage? {
+    if let cached = locked({ blurredBackgrounds[id] }) { return cached }
+    guard let source = locked({ backgrounds[id] }) else { return nil }
+    let blurred = ribbonProxyBlurWallpaper(source)
+    if let blurred {
+      locked {
+        if backgrounds[id] === source { blurredBackgrounds[id] = blurred }
+      }
+    }
+    return blurred
+  }
+  package func setBackground(_ image: CGImage, for id: CGDirectDisplayID) {
+    locked {
+      backgrounds[id] = image
+      blurredBackgrounds[id] = nil
+    }
+    pixelQueue.async { [self] in
+      guard let blurred = ribbonProxyBlurWallpaper(image) else { return }
+      locked {
+        if backgrounds[id] === image { blurredBackgrounds[id] = blurred }
+      }
+    }
+  }
+  package func retainBackgrounds(_ ids: Set<CGDirectDisplayID>) {
+    locked {
+      backgrounds = backgrounds.filter { ids.contains($0.key) }
+      blurredBackgrounds = blurredBackgrounds.filter { ids.contains($0.key) }
+    }
+  }
   package func icon(_ processID: Int32) -> CGImage? { locked { icons[processID] } }
   package func setIcon(_ icon: CGImage, for processID: Int32) {
     // Here too: without Screen Recording no picture is taken.
     locked { icons = icons.filter { processIsRunning($0.key) }; icons[processID] = icon }
   }
-  package func clear() { locked { pictures = [:]; backgrounds = [:]; reducing = [] } }
+  package func clear() { locked { pictures = [:]; backgrounds = [:]; blurredBackgrounds = [:]; reducing = [] } }
 
   /// Warning quarters the cap, but never below twice the displays' own pixels: the windows
   /// in view and those a motion brings in stay sharp. Critical drops every picture; normal
@@ -769,6 +841,7 @@ func windowCaptureIsUnderWay(_ id: WindowID) -> Bool {
 final package class WindowCaptureCache {
   static package let shared = WindowCaptureCache()
   private var appearanceObserver: NSObjectProtocol?
+  private var wallpaperObserver: NSObjectProtocol?
   private(set) package var failureCount = 0
   /// Includes a pass waiting out a motion: it still captures once the motion ends.
   package var isCapturing: Bool { refresh != nil || slowCapturesRunning }
@@ -822,6 +895,15 @@ final package class WindowCaptureCache {
         guard !WindowCaptureStore.shared.pictureIDs.isEmpty else { return }
         ribbonProxyLogger.notice("appearance-changed pictures expired")
         WindowCaptureStore.shared.expirePictures()
+        for screen in RibbonProxyStore.shared.allScreens { cache.requestBackground(screen, force: true) }
+        cache.scheduleRefresh(after: 0.3, afterLanding: false)
+      }
+    }
+    wallpaperObserver = DistributedNotificationCenter.default().addObserver(
+      forName: Notification.Name("com.apple.desktop"), object: nil, queue: .main
+    ) { _ in
+      MainActor.assumeIsolated {
+        let cache = WindowCaptureCache.shared
         for screen in RibbonProxyStore.shared.allScreens { cache.requestBackground(screen, force: true) }
         cache.scheduleRefresh(after: 0.3, afterLanding: false)
       }

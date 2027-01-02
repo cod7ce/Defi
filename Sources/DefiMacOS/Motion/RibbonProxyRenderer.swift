@@ -610,6 +610,9 @@ final class RibbonProxyPresenter {
     layers.backdrop.contentsRect = CGRect(x: (area.x - screen.frame.x) / screen.frame.width,
       y: (screen.frame.y + screen.frame.height - area.y - area.height) / screen.frame.height,
       width: area.width / screen.frame.width, height: area.height / screen.frame.height)
+    let blurredBackground = pictures.blurredBackground(screen.displayID)
+    let screenBounds = layers.root.bounds
+    let wallpaperRect = layers.backdrop.contentsRect
     let shownIDs = Set(shown.map(\.id))
     // The windows in view outrank the others for the budget, planned with the same recency:
     // what it restores stays full. Parked windows keep their own recency: marking them
@@ -757,7 +760,8 @@ final class RibbonProxyPresenter {
       layer.isHidden = false
       for sublayer in layer.sublayers ?? [] { sublayer.removeAllAnimations() }
       let styled = style(layer, for: window, selected: window.id == selectedWindowID, dimFrom: dimFrom,
-        leaves: !ribbonProxyShows(to, in: layers.root.bounds))
+        leaves: !ribbonProxyShows(to, in: layers.root.bounds),
+        blurredBackground: blurredBackground, wallpaperRect: wallpaperRect)
       // A window parked for the whole motion has no border or tab rail at rest: its sliver gets none here.
       if !ribbonProxyShows(from, in: layers.root.bounds), !ribbonProxyShows(to, in: layers.root.bounds) {
         for sublayer in layer.sublayers ?? [] where sublayer.name == "border" || sublayer.name == "tabs" {
@@ -776,12 +780,16 @@ final class RibbonProxyPresenter {
         ?? zPosition(window)
       // Mid-flight windows retarget at once: holding them still would stall their motion.
       let start = current == nil && carried == nil ? motionStart : now
+      let blurFrom = CGRect(x: -from.minX, y: -from.minY, width: screenBounds.width, height: screenBounds.height)
+      let blurTo = CGRect(x: -to.minX, y: -to.minY, width: screenBounds.width, height: screenBounds.height)
+      let blurLayer = layer.sublayers?.first(where: { $0.name == "blurClip" && !$0.isHidden })?.sublayers?.first
       if deferResize {
         layer.frame = from
         layer.opacity = unopened.contains(window.id) ? 0 : 1
         for (sublayer, subFrom) in sublayerFrames(layer, size: from.size) {
           sublayer.frame = subFrom
         }
+        blurLayer?.frame = blurFrom
         slides[window.id] = (from, from, now, 0, 0)
         deferredMoves.append((window.id, from, to))
         stop = max(stop, max(
@@ -791,6 +799,11 @@ final class RibbonProxyPresenter {
         let starts = Dictionary(sublayerFrames(layer, size: from.size).map { (ObjectIdentifier($0.0), $0.1) }) { a, _ in a }
         let launched = ribbonProxyMove(layer, from: from, to: to, velocity: velocity, sizeVelocity: sizeVelocity,
           spring: motionSpring, at: start)
+        if let blurLayer {
+          _ = ribbonProxyMove(
+            blurLayer, from: blurFrom, to: blurTo,
+            velocity: CGPoint(x: -velocity.x, y: -velocity.y), spring: motionSpring, at: start)
+        }
         slides[window.id] = (from, to, start, launched.position, launched.size)
         // A motion from rest starts after its lead: it settles that much later than now.
         stop = max(stop, start - now + max(
@@ -1152,6 +1165,7 @@ final class RibbonProxyPresenter {
     let start = CACurrentMediaTime()
     var dissolved = 0
     CATransaction.begin(); CATransaction.setDisableActions(true)
+    let bounds = layers?.root.bounds ?? .zero
     for move in moves {
       guard let layer = windowLayers[move.id] else { continue }
       let launched = ribbonProxyMove(layer, from: move.from, to: move.to, spring: spring, at: start)
@@ -1159,6 +1173,13 @@ final class RibbonProxyPresenter {
       let starts = Dictionary(sublayerFrames(layer, size: move.from.size).map { (ObjectIdentifier($0.0), $0.1) }) { a, _ in a }
       for (sublayer, end) in sublayerFrames(layer, size: move.to.size) {
         ribbonProxyMove(sublayer, from: starts[ObjectIdentifier(sublayer)] ?? end, to: end, spring: spring, at: start)
+      }
+      if let blurLayer = layer.sublayers?.first(where: { $0.name == "blurClip" && !$0.isHidden })?.sublayers?.first {
+        _ = ribbonProxyMove(
+          blurLayer,
+          from: CGRect(x: -move.from.minX, y: -move.from.minY, width: bounds.width, height: bounds.height),
+          to: CGRect(x: -move.to.minX, y: -move.to.minY, width: bounds.width, height: bounds.height),
+          spring: spring, at: start)
       }
       if painted.contains(move.id), resizingIDs.contains(move.id),
         let picture = WindowCaptureStore.shared.picture(move.id),
@@ -2104,6 +2125,13 @@ final class RibbonProxyPresenter {
     let shadow = CALayer()
     shadow.name = "shadow"; shadow.contents = ribbonProxyShadowImage; shadow.contentsScale = 2
     shadow.contentsCenter = ribbonProxyShadowCenter; shadow.opacity = ribbonProxyRestingShadowOpacity
+    // Pre-blurred wallpaper behind translucent/glass windows so vibrancy glides smoothly at 120 fps.
+    let blurClip = CALayer()
+    blurClip.name = "blurClip"; blurClip.cornerRadius = defaultWindowCornerRadius
+    blurClip.cornerCurve = .continuous; blurClip.masksToBounds = true; blurClip.isHidden = true
+    let blur = CALayer()
+    blur.name = "blur"; blur.contentsGravity = .resize
+    blurClip.addSublayer(blur)
     // Fill, never stretch: a resized window shows its picture cropped, not distorted.
     let content = CALayer()
     // Never scaled: a smaller frame crops it like the real window, a larger one shows
@@ -2130,7 +2158,7 @@ final class RibbonProxyPresenter {
     // A tabbed column's indicator, in the room the column keeps left of the window.
     let tabs = CALayer()
     tabs.name = "tabs"
-    for sublayer in [shadow, content, fresh, icon, dim, border, tabs] { layer.addSublayer(sublayer) }
+    for sublayer in [shadow, blurClip, content, fresh, icon, dim, border, tabs] { layer.addSublayer(sublayer) }
     return layer
   }
 
@@ -2139,7 +2167,9 @@ final class RibbonProxyPresenter {
   func style(_ layer: CALayer, for window: RibbonProxyWindow,
     selected: Bool, dimFrom: Float, leaves: Bool,
     picture suppliedPicture: WindowPicture? = nil,
-    borderStyle: WindowBorderStyle? = nil) -> (pictured: Bool, badged: Bool) {
+    borderStyle: WindowBorderStyle? = nil,
+    blurredBackground: CGImage? = nil,
+    wallpaperRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> (pictured: Bool, badged: Bool) {
     let borderStyle = borderStyle ?? self.borderStyle
     let sublayers = Dictionary((layer.sublayers ?? []).compactMap { sublayer in
       sublayer.name.map { ($0, sublayer) } }) { first, _ in first }
@@ -2179,6 +2209,15 @@ final class RibbonProxyPresenter {
     let badged = !window.unmanaged && window.appID != "" && picture == nil
     let corners = corners(of: window.id, at: window.to)
     layer.setValue(corners, forKey: ribbonProxyCornersKey)
+    if let blurClip = sublayers["blurClip"] {
+      let showBlur = !window.unmanaged && picture?.hasTranslucentInterior == true && blurredBackground != nil
+      blurClip.isHidden = !showBlur
+      if showBlur, let blurredBackground, let blur = blurClip.sublayers?.first {
+        blurClip.setWindowCorners(corners)
+        setContents(blur, blurredBackground)
+        blur.contentsRect = wallpaperRect
+      }
+    }
     sublayers["content"]?.setWindowCorners(corners)
     setContents(sublayers["content"], picture?.contents)
     sublayers["content"]?.contentsGravity = .topLeft

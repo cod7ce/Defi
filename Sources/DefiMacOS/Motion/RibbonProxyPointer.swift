@@ -92,7 +92,7 @@ func ribbonProxySublayerFrames(_ layer: CALayer, size: CGSize,
   borderStyle: WindowBorderStyle?) -> [(CALayer, CGRect)] {
   (layer.sublayers ?? []).compactMap { sublayer in
     switch sublayer.name {
-    case "content", "fresh", "card": return (sublayer, CGRect(origin: .zero, size: size))
+    case "content", "fresh", "card", "blurClip": return (sublayer, CGRect(origin: .zero, size: size))
     case "dim":
       sublayer.setWindowCorners(ribbonProxyCorners(layer))
       return (sublayer, CGRect(origin: .zero, size: size))
