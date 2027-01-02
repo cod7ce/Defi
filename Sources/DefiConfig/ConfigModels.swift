@@ -473,6 +473,7 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
   public var indicator: MenuBarIndicator
   public var inactiveStyle: MenuBarInactiveStyle
   public var equalWidth: Bool
+  public var hideTrailing: Bool
   public var show: MenuBarDisplays
   public var columns: Bool
   public var columnsStyle: MenuBarColumnsStyle
@@ -482,7 +483,7 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
   public init(
     enabled: Bool = true, workspaceStyle: WorkspaceLabelStyle = .name,
     indicator: MenuBarIndicator = .dot, inactiveStyle: MenuBarInactiveStyle = .filled,
-    equalWidth: Bool = true, show: MenuBarDisplays = .current, columns: Bool = false,
+    equalWidth: Bool = true, hideTrailing: Bool = false, show: MenuBarDisplays = .current, columns: Bool = false,
     columnsStyle: MenuBarColumnsStyle = .bars, columnsAppColors: Bool = false, columnsWidth: Double = 60
   ) {
     self.enabled = enabled
@@ -490,6 +491,7 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
     self.indicator = indicator
     self.inactiveStyle = inactiveStyle
     self.equalWidth = equalWidth
+    self.hideTrailing = hideTrailing
     self.show = show
     self.columns = columns
     self.columnsStyle = columnsStyle
@@ -503,6 +505,7 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
     case indicator
     case inactiveStyle = "inactive_style"
     case equalWidth = "equal_width"
+    case hideTrailing = "hide_trailing"
     case show
     case columns
     case columnsStyle = "columns_style"
@@ -518,6 +521,7 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
     indicator = try values.decode(.indicator, default: d.indicator)
     inactiveStyle = try values.decode(.inactiveStyle, default: d.inactiveStyle)
     equalWidth = try values.decode(.equalWidth, default: d.equalWidth)
+    hideTrailing = try values.decode(.hideTrailing, default: d.hideTrailing)
     show = try values.decode(.show, default: d.show)
     columns = try values.decode(.columns, default: d.columns)
     columnsStyle = try values.decode(.columnsStyle, default: d.columnsStyle)

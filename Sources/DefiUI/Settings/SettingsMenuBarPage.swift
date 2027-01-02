@@ -19,7 +19,7 @@ struct MenuBarSettingsView: View {
         settingsToggle(model, title: SettingsOption.menuBar.title, table: "menu_bar", key: "enabled", value: menuBar.enabled)
           .settingsSearchTarget(.menuBar)
         if menuBar.enabled || request.reveals(.workspaceDisplay, .menuBarIndicator, .menuBarInactiveStyle,
-          .menuBarEqualWidth, .menuBarDisplays) {
+          .menuBarEqualWidth, .menuBarHideTrailing, .menuBarDisplays) {
           Picker(SettingsOption.workspaceDisplay.title,
             selection: rawBinding(model, table: "menu_bar", key: "workspace_style", value: menuBar.workspaceStyle)) {
             Text("Name only").tag(WorkspaceLabelStyle.name)
@@ -45,6 +45,8 @@ struct MenuBarSettingsView: View {
           .settingsSearchTarget(.menuBarInactiveStyle)
           settingsToggle(model, title: SettingsOption.menuBarEqualWidth.title, table: "menu_bar", key: "equal_width", value: menuBar.equalWidth)
             .settingsSearchTarget(.menuBarEqualWidth)
+          settingsToggle(model, title: SettingsOption.menuBarHideTrailing.title, table: "menu_bar", key: "hide_trailing", value: menuBar.hideTrailing)
+            .settingsSearchTarget(.menuBarHideTrailing)
           Picker(SettingsOption.menuBarDisplays.title,
             selection: rawBinding(model, table: "menu_bar", key: "show", value: menuBar.show)) {
             Text("All displays").tag(MenuBarDisplays.all)

@@ -391,6 +391,7 @@ struct ConfigTests {
       indicator = "pill"
       inactive_style = "outlined"
       equal_width = false
+      hide_trailing = true
       show = "all"
       columns = true
       columns_style = "icons"

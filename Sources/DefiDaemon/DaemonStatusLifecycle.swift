@@ -241,7 +241,8 @@ extension Daemon {
           workspaces: monitor.workspaces.enumerated().map { offset, workspace in
             MenuWorkspace(id: workspace.id.rawValue, label: workspace.name ?? String(offset + 1),
               icon: workspace.name.map { config.workspaces.icons[$0] ?? "square.grid.2x2" },
-              position: offset + 1, isEmpty: state.holdsOnlyCarriedWindows(workspace))
+              position: offset + 1, isEmpty: state.holdsOnlyCarriedWindows(workspace),
+              isTrailing: workspace.kind == .trailing)
           },
           columns: strip?.columns ?? [], focusedColumn: strip?.focused, screenWidth: strip?.width ?? 0)
       }

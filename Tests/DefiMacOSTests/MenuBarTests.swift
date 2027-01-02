@@ -278,6 +278,28 @@ struct MenuBarTests {
   }
 
   @Test
+  func hideTrailingOmitsInactiveEmptyTrailingWorkspaces() {
+    let state = MenuBarState(accessibilityState: { .granted }, detectConflictingWindowManagers: { [] })
+    let main = MenuMonitor(id: 1, isFocused: true, activeWorkspace: "B", workspaces: [
+      MenuWorkspace(id: "B", label: "B", position: 1),
+      MenuWorkspace(id: "E", label: "E", position: 2, isEmpty: true),
+      MenuWorkspace(id: "__defi_dynamic_3", label: "3", position: 3, isEmpty: true, isTrailing: true),
+    ])
+    let side = MenuMonitor(id: 2, isFocused: false, activeWorkspace: "M", workspaces: [
+      MenuWorkspace(id: "M", label: "M", position: 1),
+      MenuWorkspace(id: "__defi_dynamic_4", label: "2", position: 2, isEmpty: true, isTrailing: true),
+    ])
+
+    state.update(monitors: [main, side], config: MenuBarConfig(hideTrailing: true, show: .all))
+    #expect(state.displayedMonitors.map { $0.workspaces.map(\.id) } == [["B", "E"], ["M"]])
+
+    // When the trailing workspace itself is active, it still appears so the user sees where focus is.
+    let activeTrailing = MenuMonitor(id: 1, isFocused: true, activeWorkspace: "__defi_dynamic_3", workspaces: main.workspaces)
+    state.update(monitors: [activeTrailing], config: MenuBarConfig(hideTrailing: true, show: .current))
+    #expect(state.displayedMonitors.first?.workspaces.map(\.id) == ["B", "E", "__defi_dynamic_3"])
+  }
+
+  @Test
   func refreshesAccessibilityPermissionWhenMenuOpens() {
     var access = AccessibilityPermissionState.denied
     let state = MenuBarState(accessibilityState: { access }, detectConflictingWindowManagers: { [] })

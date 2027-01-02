@@ -45,6 +45,7 @@ enum SettingsOption: String, CaseIterable, Sendable {
   case menuBarIndicator
   case menuBarInactiveStyle
   case menuBarEqualWidth
+  case menuBarHideTrailing
   case menuBarDisplays
   case menuBarColumns
   case menuBarColumnsStyle
@@ -125,6 +126,7 @@ enum SettingsOption: String, CaseIterable, Sendable {
     case .menuBarIndicator: (.menuBar, "menu_bar.indicator dots pills boxes circles rectangles spaces")
     case .menuBarInactiveStyle: (.menuBar, "menu_bar.inactive_style filled outlined dimmed bordered")
     case .menuBarEqualWidth: (.menuBar, "menu_bar.equal_width same width")
+    case .menuBarHideTrailing: (.menuBar, "menu_bar.hide_trailing hide empty trailing workspace")
     case .menuBarDisplays: (.menuBar, "menu_bar.show all displays focused display monitors active workspace only")
     case .menuBarColumns: (.menuBar, "menu_bar.columns minimap overview strip windows map")
     case .menuBarColumnsStyle: (.menuBar, "menu_bar.columns_style minimap bars app icons")
@@ -216,6 +218,7 @@ enum SettingsOption: String, CaseIterable, Sendable {
     case .menuBarIndicator: "Workspace indicator"
     case .menuBarInactiveStyle: "Inactive workspaces"
     case .menuBarEqualWidth: "Equal workspace widths"
+    case .menuBarHideTrailing: "Hide empty trailing workspace"
     case .menuBarDisplays: "Displays"
     case .menuBarColumns: "Show the columns of the active workspace"
     case .menuBarColumnsStyle: "Show columns as"

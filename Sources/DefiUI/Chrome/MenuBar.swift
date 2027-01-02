@@ -10,13 +10,18 @@ public struct MenuWorkspace: Equatable, Sendable {
   public let icon: String?
   public let position: Int
   public let isEmpty: Bool
+  public let isTrailing: Bool
 
-  public init(id: String, label: String, icon: String? = nil, position: Int = 1, isEmpty: Bool = false) {
+  public init(
+    id: String, label: String, icon: String? = nil, position: Int = 1,
+    isEmpty: Bool = false, isTrailing: Bool = false
+  ) {
     self.id = id
     self.label = label
     self.icon = icon
     self.position = position
     self.isEmpty = isEmpty
+    self.isTrailing = isTrailing
   }
 }
 
@@ -123,11 +128,26 @@ public final class MenuBarState {
     workspaces.first { $0.id == activeWorkspace }?.label ?? "–"
   }
 
+  private func filteredMonitor(_ monitor: MenuMonitor) -> MenuMonitor {
+    guard config.hideTrailing else { return monitor }
+    let kept = monitor.workspaces.filter {
+      !($0.isTrailing && $0.isEmpty && $0.id != monitor.activeWorkspace)
+    }
+    return MenuMonitor(
+      id: monitor.id, isFocused: monitor.isFocused, activeWorkspace: monitor.activeWorkspace,
+      workspaces: kept.isEmpty ? monitor.workspaces : kept,
+      columns: monitor.columns, focusedColumn: monitor.focusedColumn, screenWidth: monitor.screenWidth
+    )
+  }
+
   var displayedMonitors: [MenuMonitor] {
     switch config.show {
     // A display with nothing on it would add a lone mark that reads like a display number.
-    case .all: monitors.filter { $0.isFocused || $0.workspaces.contains { !$0.isEmpty } }
-    case .current: focusedMonitor.map { [$0] } ?? []
+    case .all:
+      monitors
+        .filter { $0.isFocused || $0.workspaces.contains { !$0.isEmpty } }
+        .map(filteredMonitor)
+    case .current: focusedMonitor.map { [filteredMonitor($0)] } ?? []
     case .active: focusedMonitor.map { monitor in
       [MenuMonitor(id: monitor.id, isFocused: true, activeWorkspace: monitor.activeWorkspace,
         workspaces: monitor.workspaces.filter { $0.id == monitor.activeWorkspace })]
@@ -342,8 +362,10 @@ func menuBarImage(_ layout: MenuBarLayout) -> NSImage {
   let image = MenuBarDrawing(size: layout.size, flipped: false) {
     guard let context = NSGraphicsContext.current?.cgContext else { return }
     for x in layout.dividers {
-      context.setFillColor(NSColor.black.withAlphaComponent(0.3).cgColor)
-      context.fill(CGRect(x: x - 0.5, y: (menuBarHeight - 10) / 2, width: 1, height: 10))
+      let diameter: CGFloat = 3.5
+      context.setFillColor(NSColor.black.withAlphaComponent(0.45).cgColor)
+      context.fillEllipse(in: CGRect(x: x - diameter / 2, y: (menuBarHeight - diameter) / 2,
+        width: diameter, height: diameter))
     }
     for mark in layout.marks {
       let radius = min(mark.radius, mark.rect.height / 2)
