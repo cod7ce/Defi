@@ -75,12 +75,127 @@ if [[ "$PUSH_ORIGIN" -eq 1 ]]; then
 fi
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  echo "✓ 检查模式完成（未改动运行中的 Defi）。需要安装请运行：./script/dev.sh install"
+  echo "✓ 检查模式完成（未改动运行中的 Defi）。需要安装到 /Applications/Defi.app 请运行：./script/sync_personal.sh --force --no-push"
   exit 0
 fi
 
-echo "==> [4/4] 编译签名并安装到 ~/Applications/Defi.app..."
-./script/dev.sh install 2>&1 | cat
-/Users/dingnAn/Applications/Defi.app/Contents/MacOS/defi wait-idle 15 >/dev/null 2>&1 || true
-/Users/dingnAn/Applications/Defi.app/Contents/MacOS/defi doctor
-echo "✓ 同步并安装完成（当前基线：$TARGET_REF ${TARGET_SHA:0:7}）。"
+INSTALL_ROOT="${DEFI_INSTALL_ROOT:-/Applications}"
+INSTALL_BUNDLE="$INSTALL_ROOT/Defi.app"
+INSTALLED_CLI="$INSTALL_BUNDLE/Contents/MacOS/defi"
+STAGING_BUNDLE="$REPO_ROOT/dist/Defi.app"
+PROCESS_NAME="defi-daemon"
+BUNDLE_ID="com.qeude.defi"
+
+# 若已安装版本存在且未显式指定签名证书，沿用其证书以保持 TCC 权限连续
+if [[ -z "${DEFI_CODESIGN_IDENTITY:-}" && -d "$INSTALL_BUNDLE" ]]; then
+  CERT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/defi-installed-cert.XXXXXX")"
+  if codesign -d --extract-certificates="$CERT_DIR/cert-" "$INSTALL_BUNDLE" >/dev/null 2>&1 \
+    && [[ -f "$CERT_DIR/cert-0" ]]; then
+    DEFI_CODESIGN_IDENTITY="$(openssl x509 -inform DER -in "$CERT_DIR/cert-0" -noout -fingerprint -sha1 \
+      | awk -F= '{ gsub(":", "", $2); print toupper($2) }')"
+    export DEFI_CODESIGN_IDENTITY
+  fi
+  rm -rf "$CERT_DIR"
+fi
+
+echo "==> [4/4] 编译签名并安装到 $INSTALL_BUNDLE..."
+./script/build_and_run.sh --stage 2>&1 | cat
+
+codesign --verify --deep --strict "$STAGING_BUNDLE"
+[[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$STAGING_BUNDLE/Contents/Info.plist")" == "$BUNDLE_ID" ]] \
+  || { echo "Unexpected staged bundle identifier" >&2; exit 1; }
+if [[ -d "$INSTALL_BUNDLE" ]]; then
+  "$REPO_ROOT/script/check_signing.sh" "$INSTALL_BUNDLE" "$STAGING_BUNDLE"
+fi
+
+mkdir -p "$INSTALL_ROOT"
+INSTALL_TX="$(mktemp -d "$INSTALL_ROOT/.Defi-install.XXXXXX")"
+PREV_BUNDLE="$INSTALL_TX/previous/Defi.app"
+CAND_BUNDLE="$INSTALL_TX/candidate/Defi.app"
+mkdir "$INSTALL_TX/previous" "$INSTALL_TX/candidate"
+COMMITTED=0
+REPLACED=0
+WAS_RUNNING=0
+pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1 && WAS_RUNNING=1
+
+cleanup_install() {
+  local rc=$?
+  trap - EXIT INT TERM
+  if [[ "$COMMITTED" -eq 0 ]] && { [[ "$REPLACED" -eq 1 ]] || [[ -d "$PREV_BUNDLE" ]]; }; then
+    echo "!! 安装失败，正在恢复原有 $INSTALL_BUNDLE..." >&2
+    "$INSTALLED_CLI" service stop >/dev/null 2>&1 || true
+    for _ in {1..100}; do
+      pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+    if ! pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1; then
+      rm -rf "$INSTALL_BUNDLE"
+      [[ -d "$PREV_BUNDLE" ]] && mv "$PREV_BUNDLE" "$INSTALL_BUNDLE"
+      [[ "$WAS_RUNNING" -eq 1 && -x "$INSTALLED_CLI" ]] && "$INSTALLED_CLI" service start >/dev/null 2>&1 || true
+    else
+      echo "!! defi-daemon 仍在运行，备份保留在 $INSTALL_TX" >&2
+      exit 1
+    fi
+  fi
+  rm -rf "$INSTALL_TX"
+  exit "$rc"
+}
+trap cleanup_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+ditto "$STAGING_BUNDLE" "$CAND_BUNDLE"
+codesign --verify --deep --strict "$CAND_BUNDLE"
+
+LAUNCH_AT_LOGIN=0
+if [[ -x "$INSTALLED_CLI" ]]; then
+  "$INSTALLED_CLI" service status 2>/dev/null | grep -q 'launch-at-login=enabled' && LAUNCH_AT_LOGIN=1
+  "$INSTALLED_CLI" service stop >/dev/null 2>&1 || true
+  "$INSTALLED_CLI" quit >/dev/null 2>&1 || true
+elif command -v defi >/dev/null 2>&1; then
+  defi service stop >/dev/null 2>&1 || true
+  defi quit >/dev/null 2>&1 || true
+fi
+for _ in {1..50}; do
+  pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1 || break
+  sleep 0.1
+done
+if pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1; then
+  pkill -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1 || true
+  for _ in {1..50}; do
+    pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+fi
+if pgrep -u "$(id -u)" -x "$PROCESS_NAME" >/dev/null 2>&1; then
+  echo "!! $PROCESS_NAME 无法停止，中止安装。" >&2
+  exit 1
+fi
+
+[[ -d "$INSTALL_BUNDLE" ]] && mv "$INSTALL_BUNDLE" "$PREV_BUNDLE"
+REPLACED=1
+mv "$CAND_BUNDLE" "$INSTALL_BUNDLE"
+codesign --verify --deep --strict "$INSTALL_BUNDLE"
+
+if [[ -w /opt/homebrew/bin ]]; then
+  ln -sfn "$INSTALLED_CLI" /opt/homebrew/bin/defi
+fi
+
+[[ "$LAUNCH_AT_LOGIN" -eq 1 ]] && "$INSTALLED_CLI" service enable >/dev/null 2>&1 || true
+"$INSTALLED_CLI" service start
+for _ in {1..100}; do
+  if "$INSTALLED_CLI" status >/dev/null 2>&1 \
+    && [[ "$(pgrep -u "$(id -u)" -x "$PROCESS_NAME" | wc -l | tr -d ' ')" -eq 1 ]]; then
+    COMMITTED=1
+    break
+  fi
+  sleep 0.1
+done
+if [[ "$COMMITTED" -ne 1 ]]; then
+  echo "!! Defi 启动超时，将回滚。" >&2
+  exit 1
+fi
+
+"$INSTALLED_CLI" wait-idle 15 >/dev/null 2>&1 || true
+"$INSTALLED_CLI" doctor
+echo "✓ 同步并安装完成（路径：$INSTALL_BUNDLE，基线：$TARGET_REF ${TARGET_SHA:0:7}）。"
