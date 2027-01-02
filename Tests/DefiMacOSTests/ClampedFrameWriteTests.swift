@@ -190,4 +190,77 @@ struct ClampedFrameWriteTests {
     #expect(state.size == CGSize(width: 640, height: 970))
   }
 
+  // A window straddling the left or right edge of a taller secondary (portrait) display
+  // can have its height clamped by macOS to the shorter primary display's height: refit
+  // inside the target display and return to the straddling position.
+  @Test(arguments: [
+    (CGPoint(x: 1605, y: -1910), false),
+    (CGPoint(x: 1605, y: -1910), true),
+    (CGPoint(x: 3588, y: -1910), false),
+  ])
+  func heightClampedOnStraddlingPortraitEdgeRefitsInsideDisplay(target: CGPoint, moves: Bool) {
+    let primary = Rect(x: 0, y: 0, width: 2560, height: 1440)
+    let portrait = Rect(x: 2560, y: -1920, width: 1080, height: 1920)
+    let state = NativeState()
+    state.point = moves ? CGPoint(x: 3639, y: -1910) : target
+    state.size = CGSize(width: 1006, height: 1410)
+    let writer = AXFrameAccessibilityWriter(
+      positionWriter: { _, point in
+        state.positions += 1
+        state.point = point
+        return true
+      },
+      // Simulate macOS clamping height to primary display (1410) when window straddles portrait edge.
+      sizeWriter: { _, size in
+        state.sizes += 1
+        let fullyInsidePortrait =
+          Double(state.point.x) >= portrait.x - 0.5
+          && Double(state.point.x) + Double(size.width) <= portrait.x + portrait.width + 0.5
+          && Double(state.point.y) >= portrait.y - 0.5
+          && Double(state.point.y) + Double(size.height) <= portrait.y + portrait.height + 0.5
+        let clampedHeight = fullyInsidePortrait ? size.height : min(size.height, 1410)
+        state.size = CGSize(width: size.width, height: clampedHeight)
+        return true
+      },
+      sizeReader: { _ in state.size }, positionReader: { _ in state.point },
+      enhancedUIWriter: { _, _ in true }
+    )
+    let coordinator = AXFrameCoordinator(accessibilityWriter: writer)
+    coordinator.latestGeneration = 1
+    let id = WindowID(rawValue: 1)
+    let write = AsyncPositionWrite.test(
+      processID: -1, fromPoint: state.point, point: target,
+      fromSize: state.size, size: CGSize(width: 1006, height: 1900),
+      positionChanged: moves, sizeChanged: true, synchronousSizeWriteSucceeded: false, timeoutSeconds: 0.016
+    )
+    let frame = QueuedPositionFrame.test(
+      source: "desktop-sync", writes: [id: write], monitorFrames: [primary, portrait]
+    )
+    coordinator.recordCompletedPosition(state.point, windowID: id)
+    _ = coordinator.applyBatch(ProcessWriteBatch(processID: -1, writes: [(id, write)]), frame: frame)
+    #expect(state.point == target)
+    #expect(state.size == CGSize(width: 1006, height: 1900))
+  }
+
+  @Test func smallCellSnapOnStraddlingEdgeDoesNotTriggerHeightRefit() {
+    let primary = Rect(x: 0, y: 0, width: 2560, height: 1440)
+    let portrait = Rect(x: 2560, y: -1920, width: 1080, height: 1920)
+    #expect(
+      edgeClampRefitPoint(
+        point: CGPoint(x: 1605, y: -1910),
+        size: CGSize(width: 1006, height: 1900),
+        accepted: CGSize(width: 1006, height: 1890),
+        monitorFrames: [primary, portrait]
+      ) == nil
+    )
+    #expect(
+      edgeClampRefitPoint(
+        point: CGPoint(x: 2570, y: -1910),
+        size: CGSize(width: 1006, height: 1900),
+        accepted: CGSize(width: 1006, height: 1410),
+        monitorFrames: [primary, portrait]
+      ) == nil
+    )
+  }
+
 }

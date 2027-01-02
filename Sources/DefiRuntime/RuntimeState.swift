@@ -1050,12 +1050,20 @@ public struct RuntimeState: Equatable, Sendable {
     }
     // Settled taller than asked beyond a snap: the app enforces a minimum height its
     // metadata does not declare (Finder declares none, keeps 252 pt), so the stack plans for it.
+    // Guard against slow-resizing apps (e.g. Apple Notes) that already declare a real AX minimum
+    // height and briefly report their unchanged pre-write tall height while shrinking.
     if settled, !window.floating, !window.intrinsicSize,
-      !nativeFullscreenWindowIDs.contains(windowID), frame.height.isFinite,
-      frame.height - requested.height > tiledWidthRoundingLimit,
-      frame.height > (window.minimumTiledHeight ?? 0)
+      !nativeFullscreenWindowIDs.contains(windowID), frame.height.isFinite, frame.height > 0
     {
-      windows[windowID]?.minimumTiledHeight = frame.height
+      let unchangedFromBeforeWrite = abs(frame.height - window.frame.height) < 1
+      if frame.height - requested.height > tiledWidthRoundingLimit,
+        frame.height > (window.minimumTiledHeight ?? 0),
+        !(window.minimumTiledHeight != nil && unchangedFromBeforeWrite)
+      {
+        windows[windowID]?.minimumTiledHeight = frame.height
+      } else if let existingMin = window.minimumTiledHeight, frame.height + 1 < existingMin {
+        windows[windowID]?.minimumTiledHeight = frame.height
+      }
     }
     updateWindowFrame(frame, for: windowID)
   }

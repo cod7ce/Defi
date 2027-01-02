@@ -336,9 +336,21 @@ public func reconcileWindows(
         // A snapshot without constraints says nothing of the declared minimum.
         updated.declaredMinimumTiledWidth = window.minimumTiledWidth ?? existing.declaredMinimumTiledWidth
         if !fullscreenWindowIDs.contains(window.id) {
-          // A height the app refused stays learned, as widths do.
-          updated.minimumTiledHeight = [window.minimumTiledHeight, existing.minimumTiledHeight]
-            .compactMap { $0 }.max()
+          if updated.floating {
+            // Leaving tiling drops any stale learned tiled floor back to declared metadata.
+            updated.minimumTiledHeight = window.minimumTiledHeight
+          } else {
+            // A height the app refused stays learned, as widths do, unless the window is later
+            // observed shorter than that learned floor.
+            let learned: Double? = existing.minimumTiledHeight.map { old in
+              if window.frame.height.isFinite, window.frame.height > 0, window.frame.height + 1 < old {
+                return window.minimumTiledHeight ?? window.frame.height
+              }
+              return old
+            }
+            updated.minimumTiledHeight = [window.minimumTiledHeight, learned]
+              .compactMap { $0 }.max()
+          }
         }
         updated.floatingWidthRequest = existing.floatingWidthRequest
         if let acceptance = existing.tiledSizeAcceptance,

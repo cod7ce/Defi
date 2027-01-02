@@ -117,4 +117,31 @@ struct StackConstraintRuntimeTests {
     #expect(target(finder).height >= 252)
     #expect(ids.map { target($0).y + target($0).height }.max()! <= viewport.height)
   }
+
+  @Test func learnedMinimumHeightRelaxesWhenObservedShorterAndIgnoresUnchangedPreWriteLag() throws {
+    var state = makeSingleMonitorState(monitorID)
+    let notes = wid(10)
+    try discoverWindow(
+      testWindow(notes.rawValue, appID: "com.apple.Notes", title: "Notes",
+        frame: Rect(x: 0, y: 0, width: 980, height: 1_410), monitorID: monitorID,
+        minimumTiledHeight: 300),
+      decision: RuleDecision(), state: &state)
+
+    // Unchanged pre-write height (1410) when AX already declared 300 must not poison minimumTiledHeight.
+    state.acceptTiledWindowFrame(
+      Rect(x: 0, y: 0, width: 980, height: 1_410),
+      requested: Rect(x: 0, y: 0, width: 980, height: 950),
+      for: notes,
+      settled: true
+    )
+    #expect(state.windows[notes]?.minimumTiledHeight == 300)
+
+    // If a learned height was elevated, observing the window at a shorter height relaxes it.
+    state.windows[notes]?.minimumTiledHeight = 1_410
+    var shorter = state.windows[notes]!
+    shorter.frame.height = 700
+    shorter.minimumTiledHeight = 300
+    reconcileWindows([shorter], config: Config(), state: &state)
+    #expect(state.windows[notes]?.minimumTiledHeight == 300)
+  }
 }

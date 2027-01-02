@@ -482,28 +482,24 @@ extension AXFrameCoordinator {
           }
         }
         // macOS also clamps growth past the display edge at the final place, as when a
-        // column straddling the edge widens in place: after a measured clamp, resize
-        // where the window fits on its display, then return it.
+        // column straddling the edge widens in place, or when a window straddling a taller
+        // display's edge has its height clamped to another (e.g. primary) display's height:
+        // after a measured clamp, resize where the window fits on its display, then return it.
         if sizeApplied, positionApplied || !positionWriteRequired, !item.value.isParked,
-          let accepted = acceptedSize, accepted.width < size.width - 0.5,
-          let display = frame.monitorFrames.first(where: {
-            Double(point.x) >= $0.x && Double(point.x) < $0.x + $0.width
-              && Double(point.y) >= $0.y && Double(point.y) < $0.y + $0.height
-          }),
-          // Stopped by the display edge, not by the app's own maximum width.
-          abs(Double(point.x) + accepted.width - (display.x + display.width)) < 1.5,
-          case let fitting = max(display.x, min(Double(point.x), display.x + display.width - size.width)),
-          abs(fitting - Double(point.x)) >= 0.5,
+          let accepted = acceptedSize,
+          let fittingPoint = edgeClampRefitPoint(
+            point: point, size: size, accepted: accepted, monitorFrames: frame.monitorFrames
+          ),
           isCurrent(generation: frame.generation)
         {
           let shouldApply = { self.isCurrent(generation: frame.generation) }
           let enhancedUIManaged = managesEnhancedUI || defersEnhancedUIRestore
           lock.withLock {
             appendTraceLocked(
-              "edge-clamp-refit g=\(frame.generation) window=\(item.key.rawValue) accepted=\(Int(accepted.width)) target=\(Int(size.width))")
+              "edge-clamp-refit g=\(frame.generation) window=\(item.key.rawValue) accepted=\(Int(accepted.width))x\(Int(accepted.height)) target=\(Int(size.width))x\(Int(size.height))")
           }
           if accessibilityWriter.applyPosition(
-            item.value, point: CGPoint(x: fitting, y: point.y), verifyParkedPosition: false,
+            item.value, point: fittingPoint, verifyParkedPosition: false,
             enhancedUIManagedByBatch: enhancedUIManaged, shouldApply: shouldApply)
           {
             sizeApplied = accessibilityWriter.applySize(
@@ -852,4 +848,56 @@ extension AXFrameCoordinator {
 
 private func frameMessagingTimeout(_ write: AsyncPositionWrite) -> Float {
   max(write.timeoutSeconds, frameRefreshInterval)
+}
+
+/// Returns an in-display temporary origin when macOS clamped a straddling window's width
+/// at a display's right edge or clamped its height because most of the window lies off-display.
+func edgeClampRefitPoint(
+  point: CGPoint,
+  size: CGSize,
+  accepted: CGSize,
+  monitorFrames: [Rect]
+) -> CGPoint? {
+  let widthClampedAtRightEdge: (Rect) -> Bool = { display in
+    accepted.width < size.width - 0.5
+      && Double(point.x) >= display.x && Double(point.x) < display.x + display.width
+      && Double(point.y) >= display.y && Double(point.y) < display.y + display.height
+      && abs(Double(point.x) + Double(accepted.width) - (display.x + display.width)) < 1.5
+  }
+  let target = Rect(
+    x: Double(point.x), y: Double(point.y),
+    width: Double(size.width), height: Double(size.height)
+  )
+  let display: Rect?
+  let isHeightClamp: Bool
+  if let rightEdgeDisplay = monitorFrames.first(where: widthClampedAtRightEdge) {
+    display = rightEdgeDisplay
+    isHeightClamp = false
+  } else if accepted.height < size.height - tiledWidthRoundingLimit {
+    display = monitorFrames.compactMap { candidate -> (Rect, Double)? in
+      let overlapX = min(target.x + target.width, candidate.x + candidate.width) - max(target.x, candidate.x)
+      let overlapY = min(target.y + target.height, candidate.y + candidate.height) - max(target.y, candidate.y)
+      guard overlapX > 0, overlapY > 0 else { return nil }
+      return (candidate, overlapX * overlapY)
+    }.max { $0.1 < $1.1 }?.0
+    isHeightClamp = true
+  } else {
+    display = nil
+    isHeightClamp = false
+  }
+  guard let display else { return nil }
+  if isHeightClamp {
+    let straddlesEdge =
+      Double(point.x) < display.x - 0.5
+      || Double(point.x) + Double(size.width) > display.x + display.width + 0.5
+    guard straddlesEdge, Double(size.height) <= display.height + 0.5 else { return nil }
+  }
+  let fittingX = max(display.x, min(Double(point.x), display.x + display.width - Double(size.width)))
+  let fittingY = isHeightClamp
+    ? max(display.y, min(Double(point.y), display.y + display.height - Double(size.height)))
+    : Double(point.y)
+  guard abs(fittingX - Double(point.x)) >= 0.5 || abs(fittingY - Double(point.y)) >= 0.5 else {
+    return nil
+  }
+  return CGPoint(x: fittingX, y: fittingY)
 }
